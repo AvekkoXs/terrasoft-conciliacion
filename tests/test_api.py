@@ -61,3 +61,11 @@ def test_cedula_invalida(client):
 
 def test_requiere_credenciales():
     assert TestClient(app).get("/personas").status_code == 401
+
+
+def test_saldo_inicial_no_cambia_con_las_compras(client):
+    preparar(client)
+    assert client.post("/compras", json=COMPRA).status_code == 201
+    iniciales = {p["cedula"]: p["saldo_inicial"] for p in client.get("/personas").json()}
+    assert iniciales[VENDEDOR] == 0
+    assert iniciales[COMPRADOR] == 500_000_000
