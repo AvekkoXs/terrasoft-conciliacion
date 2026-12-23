@@ -28,4 +28,4 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
-      - run: docker build -t terrasoft-api .
+      - run: docker build -t terrasoft-conciliacion .
