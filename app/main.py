@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import Base, Persona, Terreno, Transaccion, engine, get_db
@@ -145,6 +145,41 @@ def reporte_ventas(db: DB):
         filas.append({"mes": mes, "total": total, "crecimiento_pct": crecimiento})
         antes = total
     return filas
+
+
+@api.get("/reportes/conciliacion")
+def conciliacion(db: DB, solo_diferencias: bool = False):
+    """Compara el saldo guardado de cada persona con el que se deduce de sus transacciones."""
+    def suma(columna):
+        return (select(func.coalesce(func.sum(Transaccion.monto), 0))
+                .where(columna == Persona.cedula).scalar_subquery())
+
+    # Una sola consulta: saldos y transacciones salen de la misma foto de la base. Con dos
+    # consultas, una compra confirmada entre ambas aparecería como una diferencia falsa.
+    consulta = select(Persona, suma(Transaccion.vendedor_cedula),
+                      suma(Transaccion.comprador_cedula)).order_by(Persona.cedula)
+    detalle = []
+    for persona, ventas, compras in db.execute(consulta):
+        ventas, compras = int(ventas), int(compras)  # PostgreSQL suma BIGINT como NUMERIC
+        esperado = persona.saldo_inicial + ventas - compras
+        diferencia = persona.saldo - esperado
+        detalle.append({
+            "cedula": persona.cedula, "nombre": persona.nombre,
+            "saldo_inicial": persona.saldo_inicial, "ventas": ventas, "compras": compras,
+            "saldo_esperado": esperado, "saldo_registrado": persona.saldo,
+            "diferencia": diferencia, "estado": "diferencia" if diferencia else "conciliado",
+        })
+    diferencias = [d for d in detalle if d["diferencia"]]
+    return {
+        "resumen": {
+            "personas": len(detalle),
+            "conciliadas": len(detalle) - len(diferencias),
+            "con_diferencias": len(diferencias),
+            # en valor absoluto: un faltante y un sobrante iguales no se anulan
+            "diferencia_total": sum(abs(d["diferencia"]) for d in diferencias),
+        },
+        "detalle": diferencias if solo_diferencias else detalle,
+    }
 
 
 @asynccontextmanager

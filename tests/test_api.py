@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.db import Base, engine, get_db
+from app.db import Base, Persona, Transaccion, engine, get_db
 from app.main import app
 
 VENDEDOR, COMPRADOR = "900000001", "900000002"
@@ -22,6 +22,7 @@ def client(monkeypatch):
             app.dependency_overrides[get_db] = lambda: db
             cliente = TestClient(app)
             cliente.auth = ("admin", "test")
+            cliente.db = db  # permite simular errores directamente en la base
             yield cliente
         transaccion.rollback()
     app.dependency_overrides.clear()
@@ -69,3 +70,43 @@ def test_saldo_inicial_no_cambia_con_las_compras(client):
     iniciales = {p["cedula"]: p["saldo_inicial"] for p in client.get("/personas").json()}
     assert iniciales[VENDEDOR] == 0
     assert iniciales[COMPRADOR] == 500_000_000
+
+
+def conciliar(client, **params):
+    r = client.get("/reportes/conciliacion", params=params)
+    assert r.status_code == 200
+    return r.json(), {d["cedula"]: d for d in r.json()["detalle"]}
+
+
+def test_conciliacion_cuadra_despues_de_una_compra(client):
+    preparar(client)
+    client.post("/compras", json=COMPRA)
+    _, filas = conciliar(client)
+    assert filas[VENDEDOR]["ventas"] == 323_000_000
+    assert filas[COMPRADOR]["compras"] == 323_000_000
+    assert filas[COMPRADOR]["saldo_esperado"] == 177_000_000
+    assert filas[VENDEDOR]["estado"] == filas[COMPRADOR]["estado"] == "conciliado"
+
+
+def test_conciliacion_detecta_saldo_alterado(client):
+    preparar(client)
+    client.post("/compras", json=COMPRA)
+    antes, _ = conciliar(client)
+    client.db.get(Persona, COMPRADOR).saldo += 1_000_000
+    client.db.commit()
+    despues, filas = conciliar(client, solo_diferencias=True)
+    assert filas[COMPRADOR]["diferencia"] == 1_000_000
+    assert filas[COMPRADOR]["estado"] == "diferencia"
+    assert VENDEDOR not in filas
+    assert despues["resumen"]["con_diferencias"] == antes["resumen"]["con_diferencias"] + 1
+
+
+def test_conciliacion_detecta_transaccion_borrada(client):
+    preparar(client)
+    tx = client.post("/compras", json=COMPRA).json()
+    client.db.delete(client.db.get(Transaccion, tx["id"]))
+    client.db.commit()
+    datos, filas = conciliar(client, solo_diferencias=True)
+    assert filas[VENDEDOR]["diferencia"] == 323_000_000
+    assert filas[COMPRADOR]["diferencia"] == -323_000_000
+    assert datos["resumen"]["diferencia_total"] >= 646_000_000  # no se anulan entre sí
