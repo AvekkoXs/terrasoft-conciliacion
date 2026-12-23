@@ -16,6 +16,8 @@ class Persona(Base):
     __tablename__ = "personas"
     cedula: Mapped[str] = mapped_column(String(12), primary_key=True)
     nombre: Mapped[str]
+    # se fija al crear la persona y no se vuelve a tocar: es el punto de partida de la conciliación
+    saldo_inicial: Mapped[int] = mapped_column(BigInteger, CheckConstraint("saldo_inicial >= 0"))
     saldo: Mapped[int] = mapped_column(BigInteger, CheckConstraint("saldo >= 0"))
 
 

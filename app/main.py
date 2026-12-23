@@ -68,7 +68,7 @@ api = APIRouter(dependencies=[Depends(admin)])
 @api.post("/personas", status_code=201)
 def crear_persona(datos: PersonaIn, db: DB):
     exigir(not db.get(Persona, datos.cedula), "Ya existe una persona con esa cédula.", 409)
-    persona = Persona(**datos.model_dump())
+    persona = Persona(**datos.model_dump(), saldo_inicial=datos.saldo)
     db.add(persona)
     db.commit()
     return fila(persona)
