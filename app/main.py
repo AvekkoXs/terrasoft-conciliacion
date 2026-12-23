@@ -4,16 +4,17 @@ from contextlib import asynccontextmanager
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import func, select
+from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
 from app.db import Base, Persona, Terreno, Transaccion, engine, get_db
 
 PRECIO_M2 = {1: 1_000_000, 2: 1_800_000, 3: 3_250_000, 4: 4_250_000, 5: 5_000_000, 6: 7_000_000}
-MESES = ["agosto", "septiembre", "octubre", "noviembre"]
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+         "septiembre", "octubre", "noviembre", "diciembre"]
 
 Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Cedula = Annotated[str, StringConstraints(pattern=r"^[0-9]{6,12}$")]
@@ -134,17 +135,23 @@ def historial(db: DB):
 
 
 @api.get("/reportes/ventas")
-def reporte_ventas(db: DB):
-    totales = [0] * 4
-    for t in db.scalars(select(Transaccion)):
-        if 8 <= t.fecha.month <= 11:
-            totales[t.fecha.month - 8] += t.monto
-    filas, antes = [], None
-    for mes, total in zip(MESES, totales):
+def reporte_ventas(db: DB, anio: Annotated[int | None, Query(ge=1900, le=2100)] = None):
+    """Ventas de los 12 meses de un año (por defecto, el actual) y su % de crecimiento."""
+    anio = anio or date.today().year
+    # se incluye diciembre del año anterior para calcular el crecimiento de enero
+    desde, hasta = date(anio - 1, 12, 1), date(anio, 12, 31)
+    anio_tx, mes_tx = extract("year", Transaccion.fecha), extract("month", Transaccion.fecha)
+    consulta = (select(anio_tx, mes_tx, func.count(), func.sum(Transaccion.monto))
+                .where(Transaccion.fecha.between(desde, hasta)).group_by(anio_tx, mes_tx))
+    ventas = {(int(a), int(m)): (n, int(total)) for a, m, n, total in db.execute(consulta)}
+
+    filas, antes = [], ventas.get((anio - 1, 12), (0, 0))[1]
+    for numero, mes in enumerate(MESES, start=1):
+        cantidad, total = ventas.get((anio, numero), (0, 0))
         crecimiento = round((total - antes) / antes * 100, 2) if antes else None
-        filas.append({"mes": mes, "total": total, "crecimiento_pct": crecimiento})
+        filas.append({"mes": mes, "cantidad": cantidad, "total": total, "crecimiento_pct": crecimiento})
         antes = total
-    return filas
+    return {"anio": anio, "total": sum(f["total"] for f in filas), "meses": filas}
 
 
 @api.get("/reportes/conciliacion")

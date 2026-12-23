@@ -110,3 +110,21 @@ def test_conciliacion_detecta_transaccion_borrada(client):
     assert filas[VENDEDOR]["diferencia"] == 323_000_000
     assert filas[COMPRADOR]["diferencia"] == -323_000_000
     assert datos["resumen"]["diferencia_total"] >= 646_000_000  # no se anulan entre sí
+
+
+def test_reporte_ventas_separa_anios_y_cubre_todos_los_meses(client):
+    preparar(client)
+    # el mismo terreno cambia de dueño tres veces; 1901-1902 no choca con datos reales
+    for comprador, fecha, oferta in ((COMPRADOR, "1901-12-15", 100), (VENDEDOR, "1902-01-10", 50),
+                                     (COMPRADOR, "1902-03-10", 80)):
+        r = client.post("/compras", json={**COMPRA, "comprador_cedula": comprador,
+                                          "fecha": fecha, "oferta": oferta})
+        assert r.status_code == 201
+    reporte = client.get("/reportes/ventas", params={"anio": 1902}).json()
+    meses = {m["mes"]: m for m in reporte["meses"]}
+    assert len(meses) == 12
+    assert reporte["total"] == 130  # diciembre de 1901 no se suma
+    assert meses["enero"]["crecimiento_pct"] == -50.0  # pero sí es la base de enero
+    assert meses["febrero"]["crecimiento_pct"] == -100.0
+    assert meses["marzo"]["crecimiento_pct"] is None  # febrero fue 0: no hay base
+    assert meses["marzo"]["cantidad"] == 1
